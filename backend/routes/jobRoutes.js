@@ -9,6 +9,10 @@ const protect = require("../middleware/authMiddleware");
 const ALLOWED_JOB_TYPES = ["Part-time", "Internship", "Remote", "Temporary"];
 const ALLOWED_JOB_STATUSES = ["Open", "Closed"];
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // Get all open jobs (with optional query filters)
 router.get("/", async (req, res) => {
   try {
@@ -16,19 +20,25 @@ router.get("/", async (req, res) => {
     const filter = { status: "Open" };
 
     if (category && category !== "All Categories" && category !== "All Jobs") {
-      filter.category = category;
+      filter.category = String(category);
     }
 
     if (jobType && jobType !== "All Types") {
-      filter.jobType = jobType;
+      filter.jobType = String(jobType);
     }
 
-    if (location && location.trim()) {
-      filter.location = { $regex: location.trim(), $options: "i" };
+    if (location && String(location).trim()) {
+      filter.location = {
+        $regex: escapeRegex(String(location).trim()),
+        $options: "i",
+      };
     }
 
-    if (search && search.trim()) {
-      const regex = { $regex: search.trim(), $options: "i" };
+    if (search && String(search).trim()) {
+      const regex = {
+        $regex: escapeRegex(String(search).trim()),
+        $options: "i",
+      };
       filter.$or = [
         { title: regex },
         { company: regex },
