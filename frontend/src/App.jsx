@@ -1,47 +1,29 @@
-import StudentDashboard from "./StudentDashboard";
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import "./App.css";
+import { API_BASE } from "./config";
 import EmployerDashboard from "./EmployerDashboard";
+import StudentDashboard from "./StudentDashboard";
 
-const API_URL = "http://localhost:5000/api/auth";
+const AUTH_API = `${API_BASE}/auth`;
+const JOBS_API = `${API_BASE}/jobs`;
 
 const categories = [
-  { name: "IT & Technology", icon: "💻", color: "blue", jobs: "120+ opportunities" },
-  { name: "Teaching & Tutoring", icon: "📚", color: "purple", jobs: "85+ opportunities" },
-  { name: "Office & Administration", icon: "🏢", color: "orange", jobs: "60+ opportunities" },
-  { name: "Design & Creativity", icon: "🎨", color: "pink", jobs: "75+ opportunities" },
-  { name: "Sales & Marketing", icon: "📈", color: "green", jobs: "90+ opportunities" },
-  { name: "Food & Catering", icon: "🍔", color: "yellow", jobs: "50+ opportunities" },
-  { name: "Retail & Shopping", icon: "🛍️", color: "cyan", jobs: "65+ opportunities" },
-  { name: "Delivery & Logistics", icon: "🚚", color: "red", jobs: "45+ opportunities" },
+  { name: "IT & Technology", icon: "💻", color: "blue" },
+  { name: "Teaching & Tutoring", icon: "📚", color: "purple" },
+  { name: "Office & Administration", icon: "🏢", color: "orange" },
+  { name: "Design & Creativity", icon: "🎨", color: "pink" },
+  { name: "Sales & Marketing", icon: "📈", color: "green" },
+  { name: "Food & Catering", icon: "🍔", color: "yellow" },
+  { name: "Retail & Shopping", icon: "🛍️", color: "cyan" },
+  { name: "Delivery & Logistics", icon: "🚚", color: "red" },
 ];
 
-const sampleJobs = [
-  {
-    title: "Frontend Developer Intern",
-    company: "Tech Solutions",
-    type: "IT & Technology",
-    location: "Bengaluru",
-    pay: "₹12,000 / month",
-    icon: "💻",
-  },
-  {
-    title: "Part-Time Mathematics Tutor",
-    company: "Bright Learning",
-    type: "Teaching & Tutoring",
-    location: "Remote",
-    pay: "₹500 / hour",
-    icon: "📚",
-  },
-  {
-    title: "Social Media Assistant",
-    company: "Creative Media",
-    type: "Sales & Marketing",
-    location: "Bengaluru",
-    pay: "₹8,000 / month",
-    icon: "📱",
-  },
-];
+const jobTypes = ["All Types", "Part-time", "Internship", "Remote", "Temporary"];
+
+function getCategoryIcon(categoryName) {
+  const found = categories.find((c) => c.name === categoryName);
+  return found ? found.icon : "💼";
+}
 
 function App() {
   const [authMode, setAuthMode] = useState(null);
@@ -66,26 +48,80 @@ function App() {
     }
   });
 
-  const [selectedCategory, setSelectedCategory] =
-    useState("All Categories");
+  // Live jobs from backend
+  const [jobs, setJobs] = useState([]);
+  const [jobsLoading, setJobsLoading] = useState(true);
+  const [jobsError, setJobsError] = useState("");
+  const [selectedJob, setSelectedJob] = useState(null);
 
+  // Search & filter state
+  const [selectedCategory, setSelectedCategory] = useState("All Categories");
+  const [selectedJobType, setSelectedJobType] = useState("All Types");
+  const [locationFilter, setLocationFilter] = useState("");
   const [searchText, setSearchText] = useState("");
 
-  // OPEN LOGIN OR REGISTER
+  const fetchLiveJobs = useCallback(async (showSpinner = true) => {
+    if (showSpinner) {
+      setJobsLoading(true);
+    }
+    setJobsError("");
+    try {
+      const response = await fetch(JOBS_API);
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to load live jobs.");
+      }
+
+      setJobs(Array.isArray(data) ? data : data.jobs || []);
+    } catch (err) {
+      setJobsError(err.message || "Unable to connect to job server.");
+    } finally {
+      setJobsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch(JOBS_API)
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to load live jobs.");
+        }
+        if (active) {
+          setJobs(Array.isArray(data) ? data : data.jobs || []);
+          setJobsError("");
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setJobsError(err.message || "Unable to connect to job server.");
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setJobsLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const openAuth = (mode) => {
     setAuthMode(mode);
     setMessage("");
     setError("");
   };
 
-  // CLOSE LOGIN OR REGISTER
   const closeAuth = () => {
     setAuthMode(null);
     setMessage("");
     setError("");
   };
 
-  // LOGIN AND REGISTRATION
   const handleSubmit = async (event) => {
     event.preventDefault();
 
@@ -94,7 +130,6 @@ function App() {
     setError("");
 
     const isRegister = authMode === "register";
-
     const endpoint = isRegister ? "/register" : "/login";
 
     const body = isRegister
@@ -102,7 +137,7 @@ function App() {
       : { email, password };
 
     try {
-      const response = await fetch(`${API_URL}${endpoint}`, {
+      const response = await fetch(`${AUTH_API}${endpoint}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -120,21 +155,17 @@ function App() {
 
       if (isRegister) {
         setMessage("Account created successfully! Please log in.");
-
         setAuthMode("login");
-
         setName("");
         setPhone("");
         setPassword("");
       } else {
         localStorage.setItem("token", data.token);
         localStorage.setItem("user", JSON.stringify(data.user));
-
         setCurrentUser(data.user);
-
         setPassword("");
-
         closeAuth();
+        setShowDashboard(true);
       }
     } catch (err) {
       setError(err.message || "Unable to connect to the server.");
@@ -143,61 +174,100 @@ function App() {
     }
   };
 
-  // LOGOUT
   const handleLogout = () => {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
-
     setCurrentUser(null);
     setShowDashboard(false);
     setSelectedCategory("All Categories");
+    fetchLiveJobs();
   };
 
-  // SEARCH AND FILTER SAMPLE JOBS
-  const filteredJobs = sampleJobs.filter((job) => {
-    const matchesCategory =
-      selectedCategory === "All Categories" ||
-      job.type === selectedCategory;
+  const filteredJobs = useMemo(() => {
+    const query = searchText.trim().toLowerCase();
+    const loc = locationFilter.trim().toLowerCase();
 
-    const matchesSearch =
-      `${job.title} ${job.company} ${job.location}`
-        .toLowerCase()
-        .includes(searchText.toLowerCase());
+    return jobs.filter((job) => {
+      const matchesCategory =
+        selectedCategory === "All Categories" ||
+        job.category === selectedCategory;
 
-    return matchesCategory && matchesSearch;
-  });
+      const matchesJobType =
+        selectedJobType === "All Types" ||
+        (job.jobType || "Part-time") === selectedJobType;
 
-  // SELECT CATEGORY
+      const matchesLocation =
+        !loc || (job.location || "").toLowerCase().includes(loc);
+
+      const matchesSearch =
+        !query ||
+        `${job.title || ""} ${job.company || ""} ${job.location || ""} ${job.category || ""} ${job.description || ""}`
+          .toLowerCase()
+          .includes(query);
+
+      return (
+        matchesCategory && matchesJobType && matchesLocation && matchesSearch
+      );
+    });
+  }, [jobs, selectedCategory, selectedJobType, locationFilter, searchText]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = {};
+    for (const job of jobs) {
+      counts[job.category] = (counts[job.category] || 0) + 1;
+    }
+    return counts;
+  }, [jobs]);
+
+  const hasActiveFilters =
+    searchText.trim() !== "" ||
+    selectedCategory !== "All Categories" ||
+    selectedJobType !== "All Types" ||
+    locationFilter.trim() !== "";
+
+  const clearFilters = () => {
+    setSearchText("");
+    setSelectedCategory("All Categories");
+    setSelectedJobType("All Types");
+    setLocationFilter("");
+  };
+
   const selectCategory = (category) => {
     setSelectedCategory(category);
-
     document.getElementById("jobs")?.scrollIntoView({
       behavior: "smooth",
     });
   };
 
-  // SHOW EMPLOYER DASHBOARD
-  if (showDashboard && currentUser?.role === "employer") {
-  return (
-    <EmployerDashboard onBack={() => setShowDashboard(false)} />
-  );
-}
+  const handleBackFromDashboard = () => {
+    setShowDashboard(false);
+    fetchLiveJobs();
+  };
 
-if (showDashboard && currentUser?.role === "student") {
-  return (
-    <StudentDashboard
-      user={currentUser}
-      onBack={() => setShowDashboard(false)}
-    />
-  );
-}
+  if (showDashboard && currentUser?.role === "employer") {
+    return (
+      <EmployerDashboard
+        user={currentUser}
+        onBack={handleBackFromDashboard}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (showDashboard && currentUser?.role === "student") {
+    return (
+      <StudentDashboard
+        user={currentUser}
+        onBack={handleBackFromDashboard}
+        onLogout={handleLogout}
+      />
+    );
+  }
 
   return (
     <div className="pth-app">
-
       {/* NAVIGATION BAR */}
       <header className="pth-navbar">
-
         <a href="#home" className="pth-logo">
           <span className="pth-logo-icon">P</span>
           PART TIME <span>HUB</span>
@@ -211,20 +281,20 @@ if (showDashboard && currentUser?.role === "student") {
         </nav>
 
         <div className="pth-nav-actions">
-
           {currentUser ? (
             <>
-              <span className="pth-user-greeting">
-                Hi, {currentUser.name}
-              </span>
-
-             {currentUser && (
-  <button onClick={() => setShowDashboard(true)}>
-    Dashboard
-  </button>
-)}
+              <span className="pth-user-greeting">Hi, {currentUser.name}</span>
 
               <button
+                type="button"
+                className="pth-dashboard-btn"
+                onClick={() => setShowDashboard(true)}
+              >
+                Dashboard
+              </button>
+
+              <button
+                type="button"
                 className="pth-login-btn"
                 onClick={handleLogout}
               >
@@ -234,6 +304,7 @@ if (showDashboard && currentUser?.role === "student") {
           ) : (
             <>
               <button
+                type="button"
                 className="pth-text-btn"
                 onClick={() => openAuth("login")}
               >
@@ -241,6 +312,7 @@ if (showDashboard && currentUser?.role === "student") {
               </button>
 
               <button
+                type="button"
                 className="pth-primary-btn"
                 onClick={() => openAuth("register")}
               >
@@ -248,19 +320,15 @@ if (showDashboard && currentUser?.role === "student") {
               </button>
             </>
           )}
-
         </div>
       </header>
 
       <main>
-
         {/* HERO SECTION */}
         <section className="pth-hero" id="home">
-
           <div className="pth-hero-overlay"></div>
 
           <div className="pth-hero-content">
-
             <div className="pth-eyebrow">
               <span className="pth-live-dot"></span>
               OPPORTUNITIES THAT FIT YOUR LIFE
@@ -276,25 +344,39 @@ if (showDashboard && currentUser?.role === "student") {
 
             <p>
               Discover flexible part-time jobs, connect with trusted
-              recruiters, and take the next step in your career.
+              employers, and take the next step in your career.
             </p>
 
             <div className="pth-hero-buttons">
-
               <a href="#jobs" className="pth-hero-primary">
                 Explore Jobs <span>→</span>
               </a>
 
-              <button
-                className="pth-hero-secondary"
-                onClick={() => openAuth("register")}
-              >
-                Find Your Opportunity
-              </button>
-
+              {currentUser ? (
+                <button
+                  type="button"
+                  className="pth-hero-secondary"
+                  onClick={() => setShowDashboard(true)}
+                >
+                  Open My Dashboard
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="pth-hero-secondary"
+                  onClick={() => openAuth("register")}
+                >
+                  Find Your Opportunity
+                </button>
+              )}
             </div>
 
             <div className="pth-hero-stats">
+              <div>
+                <strong>{jobs.length}</strong>
+                <span>Open jobs</span>
+              </div>
+
               <div>
                 <strong>8</strong>
                 <span>Job categories</span>
@@ -304,35 +386,34 @@ if (showDashboard && currentUser?.role === "student") {
                 <strong>2</strong>
                 <span>Communities</span>
               </div>
-
-              <div>
-                <strong>1</strong>
-                <span>Career destination</span>
-              </div>
             </div>
-
           </div>
 
           <div className="pth-hero-tag">
             <span>✦</span> Work smarter. Grow faster.
           </div>
-
         </section>
 
         {/* JOB SEARCH SECTION */}
         <section className="pth-search-section">
-
           <div className="pth-search-heading">
             <span>YOUR NEXT OPPORTUNITY STARTS HERE</span>
             <h2>Find a job that fits you</h2>
           </div>
 
-          <div className="pth-search-panel">
-
+          <form
+            className="pth-search-panel"
+            onSubmit={(e) => {
+              e.preventDefault();
+              document.getElementById("jobs")?.scrollIntoView({
+                behavior: "smooth",
+              });
+            }}
+          >
             <div className="pth-search-field">
-              <label>WHAT ARE YOU LOOKING FOR?</label>
-
+              <label htmlFor="homeSearch">WHAT ARE YOU LOOKING FOR?</label>
               <input
+                id="homeSearch"
                 type="text"
                 placeholder="Job title, skill or company"
                 value={searchText}
@@ -341,169 +422,204 @@ if (showDashboard && currentUser?.role === "student") {
             </div>
 
             <div className="pth-search-field pth-select-field">
-              <label>SELECT JOB CATEGORY</label>
-
+              <label htmlFor="homeCategory">CATEGORY</label>
               <select
+                id="homeCategory"
                 value={selectedCategory}
                 onChange={(e) => setSelectedCategory(e.target.value)}
               >
-                <option>All Categories</option>
-
+                <option value="All Categories">All Categories</option>
                 {categories.map((category) => (
-                  <option key={category.name}>
+                  <option key={category.name} value={category.name}>
                     {category.name}
                   </option>
                 ))}
-
               </select>
             </div>
 
-            <button
-              className="pth-search-button"
-              onClick={() =>
-                document.getElementById("jobs")?.scrollIntoView({
-                  behavior: "smooth",
-                })
-              }
-            >
+            <div className="pth-search-field pth-select-field">
+              <label htmlFor="homeJobType">JOB TYPE</label>
+              <select
+                id="homeJobType"
+                value={selectedJobType}
+                onChange={(e) => setSelectedJobType(e.target.value)}
+              >
+                {jobTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pth-search-field pth-select-field">
+              <label htmlFor="homeLocation">LOCATION</label>
+              <input
+                id="homeLocation"
+                type="text"
+                placeholder="City or Remote"
+                value={locationFilter}
+                onChange={(e) => setLocationFilter(e.target.value)}
+              />
+            </div>
+
+            <button type="submit" className="pth-search-button">
               Search Jobs <span>→</span>
             </button>
+          </form>
 
-          </div>
+          {hasActiveFilters && (
+            <div className="pth-search-reset-row">
+              <span>
+                Showing <strong>{filteredJobs.length}</strong> of{" "}
+                <strong>{jobs.length}</strong> open opportunities
+              </span>
+              <button
+                type="button"
+                className="pth-clear-search-btn"
+                onClick={clearFilters}
+              >
+                Clear all filters ✕
+              </button>
+            </div>
+          )}
         </section>
 
         {/* JOB CATEGORIES */}
         <section className="pth-section" id="categories">
-
           <div className="pth-section-heading">
-
             <div>
-              <span className="pth-section-label">
-                EXPLORE POSSIBILITIES
-              </span>
-
+              <span className="pth-section-label">EXPLORE POSSIBILITIES</span>
               <h2>Find work in your field</h2>
-
               <p>
-                Choose a category and discover opportunities that match
-                your interests.
+                Choose a category and discover live opportunities that match your
+                interests.
               </p>
             </div>
 
             <a href="#jobs" className="pth-view-link">
               Explore all jobs →
             </a>
-
           </div>
 
           <div className="pth-category-grid">
+            {categories.map((category) => {
+              const count = categoryCounts[category.name] || 0;
+              return (
+                <button
+                  type="button"
+                  className="pth-category-card"
+                  key={category.name}
+                  onClick={() => selectCategory(category.name)}
+                >
+                  <div className={`pth-category-icon ${category.color}`}>
+                    {category.icon}
+                  </div>
 
-            {categories.map((category) => (
-              <button
-                className="pth-category-card"
-                key={category.name}
-                onClick={() => selectCategory(category.name)}
-              >
+                  <h3>{category.name}</h3>
 
-                <div className={`pth-category-icon ${category.color}`}>
-                  {category.icon}
-                </div>
+                  <p>
+                    {count} open {count === 1 ? "job" : "jobs"}
+                  </p>
 
-                <h3>{category.name}</h3>
-
-                <p>{category.jobs}</p>
-
-                <span className="pth-card-arrow">↗</span>
-
-              </button>
-            ))}
-
+                  <span className="pth-card-arrow">↗</span>
+                </button>
+              );
+            })}
           </div>
         </section>
 
-        {/* JOB LISTINGS */}
+        {/* LIVE JOB LISTINGS */}
         <section className="pth-jobs-section" id="jobs">
-
           <div className="pth-section-heading">
-
             <div>
-              <span className="pth-section-label">
-                START YOUR JOURNEY
-              </span>
-
+              <span className="pth-section-label">START YOUR JOURNEY</span>
               <h2>Explore opportunities</h2>
-
               <p>
-                Example job cards to preview the platform's design.
+                Browse live part-time roles published by verified employers on
+                PART TIME HUB.
               </p>
             </div>
 
-            <span className="pth-demo-label">
-              DEMO LISTINGS
+            <span className="pth-live-badge">
+              ● {filteredJobs.length} LIVE{" "}
+              {filteredJobs.length === 1 ? "LISTING" : "LISTINGS"}
             </span>
-
           </div>
 
           <div className="pth-job-grid">
-
-            {filteredJobs.length > 0 ? (
+            {jobsLoading ? (
+              <div className="pth-no-jobs">Loading live job listings...</div>
+            ) : jobsError ? (
+              <div className="pth-no-jobs">
+                {jobsError}{" "}
+                <button
+                  type="button"
+                  className="pth-clear-search-btn"
+                  style={{ marginLeft: "10px" }}
+                  onClick={fetchLiveJobs}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : filteredJobs.length > 0 ? (
               filteredJobs.map((job) => (
-
-                <article className="pth-job-card" key={job.title}>
-
+                <article className="pth-job-card" key={job._id}>
                   <div className="pth-job-top">
                     <div className="pth-job-icon">
-                      {job.icon}
+                      {getCategoryIcon(job.category)}
                     </div>
 
                     <span className="pth-job-type">
-                      Part-time
+                      {job.jobType || "Part-time"}
                     </span>
                   </div>
 
                   <h3>{job.title}</h3>
 
-                  <p className="pth-company">
-                    {job.company}
-                  </p>
+                  <p className="pth-company">{job.company}</p>
 
                   <div className="pth-job-meta">
                     <span>📍 {job.location}</span>
-                    <span>◷ Flexible hours</span>
+                    <span>🏷️ {job.category}</span>
                   </div>
 
-                  <div className="pth-job-bottom">
-                    <strong>{job.pay}</strong>
+                  <div className="pth-job-bottom" style={{ marginTop: "auto" }}>
+                    <strong>{job.salary || "Not specified"}</strong>
 
-                    <button onClick={() => openAuth("login")}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedJob(job)}
+                    >
                       View job ↗
                     </button>
                   </div>
-
                 </article>
-
               ))
             ) : (
               <div className="pth-no-jobs">
-                No sample jobs match your search.
-                Try another category or keyword.
+                {jobs.length === 0
+                  ? "No open jobs have been posted yet. Employers can publish new opportunities from their dashboard."
+                  : "No jobs match your search filters. Try another keyword, job type, or location."}
+                {hasActiveFilters && (
+                  <div style={{ marginTop: "12px" }}>
+                    <button
+                      type="button"
+                      className="pth-clear-search-btn"
+                      onClick={clearFilters}
+                    >
+                      Reset Filters
+                    </button>
+                  </div>
+                )}
               </div>
             )}
-
           </div>
-
-          <p className="pth-demo-note">
-            These are sample listings for the design preview.
-            Real job postings will appear after connecting the job database.
-          </p>
-
         </section>
 
         {/* STUDENT AND EMPLOYER CONNECTION */}
         <section className="pth-connection-section" id="about">
-
           <div className="pth-connection-copy">
-
             <span className="pth-section-label">
               ONE PLATFORM. TWO POSSIBILITIES.
             </span>
@@ -511,35 +627,31 @@ if (showDashboard && currentUser?.role === "student") {
             <h2>Where talent meets opportunity.</h2>
 
             <p>
-              Whether you are searching for flexible work or looking
-              for the right person for your business, PART TIME HUB
-              brings both sides together.
+              Whether you are searching for flexible work or looking for the
+              right person for your business, PART TIME HUB brings both sides
+              together.
             </p>
 
             <a href="#home" className="pth-connection-link">
               Discover the platform →
             </a>
-
           </div>
 
           <div className="pth-connection-cards">
-
             <div className="pth-connect-card pth-student-card">
-
               <span className="pth-connect-icon">🎓</span>
 
-              <span className="pth-connect-tag">
-                FOR JOB SEEKERS
-              </span>
+              <span className="pth-connect-tag">FOR JOB SEEKERS</span>
 
               <h3>Find work. Build skills. Grow.</h3>
 
               <p>
-                Discover flexible opportunities that fit around
-                your studies and life.
+                Discover flexible opportunities that fit around your studies and
+                life.
               </p>
 
               <button
+                type="button"
                 onClick={() => {
                   setRole("student");
                   openAuth("register");
@@ -547,60 +659,54 @@ if (showDashboard && currentUser?.role === "student") {
               >
                 Join as a Student ↗
               </button>
-
             </div>
 
-            <div className="pth-connect-card pth-recruiter-card">
-
+            <div className="pth-connect-card pth-employer-card">
               <span className="pth-connect-icon">🏢</span>
 
-              <span className="pth-connect-tag">
-                FOR RECRUITERS
-              </span>
+              <span className="pth-connect-tag">FOR EMPLOYERS</span>
 
               <h3>Find talent. Build your team.</h3>
 
               <p>
-                Connect with motivated people ready to contribute
-                to your business.
+                Connect with motivated people ready to contribute to your
+                business.
               </p>
 
               <button
+                type="button"
                 onClick={() => {
-                  setRole("Recruiter");
+                  setRole("employer");
                   openAuth("register");
                 }}
               >
-                Join as an Recruiter ↗
+                Join as an Employer ↗
               </button>
-
             </div>
-
           </div>
         </section>
 
         {/* CALL TO ACTION */}
         <section className="pth-cta-section">
-
           <span>YOUR NEXT CHAPTER BEGINS HERE</span>
 
           <h2>Ready to make your time count?</h2>
 
-          <p>
-            Create your account and discover new possibilities.
-          </p>
+          <p>Create your account and discover new possibilities.</p>
 
-          <button onClick={() => openAuth("register")}>
-            Get Started Today ↗
+          <button
+            type="button"
+            onClick={() =>
+              currentUser ? setShowDashboard(true) : openAuth("register")
+            }
+          >
+            {currentUser ? "Go to Dashboard ↗" : "Get Started Today ↗"}
           </button>
-
         </section>
-
       </main>
 
       {/* FOOTER */}
       <footer className="pth-footer">
-
         <a href="#home" className="pth-logo pth-footer-logo">
           <span className="pth-logo-icon">P</span>
           PART TIME <span>HUB</span>
@@ -609,15 +715,76 @@ if (showDashboard && currentUser?.role === "student") {
         <p>Connecting people, skills and opportunities.</p>
 
         <span>
-          © {new Date().getFullYear()} PART TIME HUB.
-          All rights reserved.
+          © {new Date().getFullYear()} PART TIME HUB. All rights reserved.
         </span>
-
       </footer>
+
+      {/* HOMEPAGE JOB DETAILS MODAL */}
+      {selectedJob && (
+        <div
+          className="pth-modal-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setSelectedJob(null);
+            }
+          }}
+        >
+          <div className="pth-auth-modal pth-home-job-modal">
+            <button
+              type="button"
+              className="pth-modal-close"
+              onClick={() => setSelectedJob(null)}
+            >
+              ×
+            </button>
+
+            <span className="pth-section-label">{selectedJob.category}</span>
+            <h2>{selectedJob.title}</h2>
+            <p className="pth-modal-subtitle" style={{ marginBottom: 0 }}>
+              {selectedJob.company}
+            </p>
+
+            <div className="pth-home-job-meta">
+              <span>📍 {selectedJob.location}</span>
+              <span>◷ {selectedJob.jobType || "Part-time"}</span>
+              <span>💰 {selectedJob.salary || "Not specified"}</span>
+            </div>
+
+            <p className="pth-home-job-desc">{selectedJob.description}</p>
+
+            {currentUser ? (
+              <button
+                type="button"
+                className="pth-auth-submit"
+                style={{ width: "100%" }}
+                onClick={() => {
+                  setSelectedJob(null);
+                  setShowDashboard(true);
+                }}
+              >
+                {currentUser.role === "student"
+                  ? "Open Student Dashboard to Apply →"
+                  : "Open Employer Dashboard →"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="pth-auth-submit"
+                style={{ width: "100%" }}
+                onClick={() => {
+                  setSelectedJob(null);
+                  openAuth("login");
+                }}
+              >
+                Login to Apply →
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* LOGIN AND REGISTRATION MODAL */}
       {authMode && (
-
         <div
           className="pth-modal-overlay"
           onMouseDown={(e) => {
@@ -626,10 +793,9 @@ if (showDashboard && currentUser?.role === "student") {
             }
           }}
         >
-
           <div className="pth-auth-modal">
-
             <button
+              type="button"
               className="pth-modal-close"
               onClick={closeAuth}
             >
@@ -638,14 +804,10 @@ if (showDashboard && currentUser?.role === "student") {
 
             <div className="pth-modal-logo">P</div>
 
-            <span className="pth-section-label">
-              WELCOME TO PART TIME HUB
-            </span>
+            <span className="pth-section-label">WELCOME TO PART TIME HUB</span>
 
             <h2>
-              {authMode === "register"
-                ? "Create your account"
-                : "Welcome back"}
+              {authMode === "register" ? "Create your account" : "Welcome back"}
             </h2>
 
             <p className="pth-modal-subtitle">
@@ -654,36 +816,21 @@ if (showDashboard && currentUser?.role === "student") {
                 : "Log in to continue your journey."}
             </p>
 
-            {message && (
-              <div className="pth-success-message">
-                {message}
-              </div>
-            )}
+            {message && <div className="pth-success-message">{message}</div>}
 
-            {error && (
-              <div className="pth-error-message">
-                {error}
-              </div>
-            )}
+            {error && <div className="pth-error-message">{error}</div>}
 
             <form onSubmit={handleSubmit}>
-
               {authMode === "register" && (
                 <>
-
                   <label>Account type</label>
 
                   <select
                     value={role}
                     onChange={(e) => setRole(e.target.value)}
                   >
-                    <option value="student">
-                      JOB SEEKER
-                    </option>
-
-                    <option value="recuriter">
-                      Recruiter
-                    </option>
+                    <option value="student">Student / Job Seeker</option>
+                    <option value="employer">Employer / Recruiter</option>
                   </select>
 
                   <label>Full name</label>
@@ -702,7 +849,6 @@ if (showDashboard && currentUser?.role === "student") {
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="Enter your phone number"
                   />
-
                 </>
               )}
 
@@ -738,38 +884,29 @@ if (showDashboard && currentUser?.role === "student") {
                     ? "Create Account →"
                     : "Login →"}
               </button>
-
             </form>
 
             <p className="pth-auth-switch">
-
               {authMode === "register"
                 ? "Already have an account?"
                 : "New to PART TIME HUB?"}
 
               <button
+                type="button"
                 onClick={() => {
                   setAuthMode(
                     authMode === "register" ? "login" : "register"
                   );
-
                   setMessage("");
                   setError("");
                 }}
               >
-                {authMode === "register"
-                  ? "Login"
-                  : "Create account"}
+                {authMode === "register" ? "Login" : "Create account"}
               </button>
-
             </p>
-
           </div>
-
         </div>
-
       )}
-
     </div>
   );
 }

@@ -1,8 +1,9 @@
+import { useEffect, useMemo, useState } from "react";
+import { API_BASE } from "./config";
+import "./StudentDashboard.css";
 
-import { useEffect, useState } from "react";
-
-const JOB_API = "http://localhost:5000/api/jobs";
-const APPLICATION_API = "http://localhost:5000/api/applications";
+const JOB_API = `${API_BASE}/jobs`;
+const APPLICATION_API = `${API_BASE}/applications`;
 
 const jobCategories = [
   "IT & Technology",
@@ -15,34 +16,72 @@ const jobCategories = [
   "Delivery & Logistics",
 ];
 
-function RecuriterDashboard({ onBack }) {
+const jobTypes = ["Part-time", "Internship", "Remote", "Temporary"];
+
+const navigation = [
+  { label: "Overview", icon: "▦" },
+  { label: "Post a Job", icon: "＋" },
+  { label: "My Job Listings", icon: "▤" },
+  { label: "Applications", icon: "🤝" },
+];
+
+const emptyJobForm = {
+  title: "",
+  company: "",
+  description: "",
+  category: "IT & Technology",
+  location: "",
+  jobType: "Part-time",
+  salary: "",
+  status: "Open",
+};
+
+function getInitials(name = "Employer") {
+  return name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+}
+
+function EmployerDashboard({ user, onBack, onLogout }) {
+  const token = localStorage.getItem("token");
+
+  const [activePage, setActivePage] = useState("Overview");
   const [jobs, setJobs] = useState([]);
   const [applications, setApplications] = useState([]);
 
-  const [showForm, setShowForm] = useState(false);
-  const [showApplications, setShowApplications] = useState(false);
-
   const [loading, setLoading] = useState(false);
-  const [applicationsLoading, setApplicationsLoading] = useState(false);
+  const [jobsLoading, setJobsLoading] = useState(() => Boolean(token));
+  const [applicationsLoading, setApplicationsLoading] = useState(() =>
+    Boolean(token)
+  );
   const [updatingId, setUpdatingId] = useState("");
+  const [deletingId, setDeletingId] = useState("");
 
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState(() =>
+    token ? "" : "Please log in again. Authentication token not found."
+  );
 
-  const [form, setForm] = useState({
-    title: "",
-    company: "",
-    description: "",
-    category: "IT & Technology",
-    location: "",
-    jobType: "Part-time",
-    salary: "",
-  });
+  const [editingJobId, setEditingJobId] = useState(null);
+  const [form, setForm] = useState(emptyJobForm);
 
-  const token = localStorage.getItem("token");
+  // Job search & filters
+  const [jobSearch, setJobSearch] = useState("");
+  const [jobCategoryFilter, setJobCategoryFilter] = useState("All Categories");
+  const [jobTypeFilter, setJobTypeFilter] = useState("All Types");
+  const [jobStatusFilter, setJobStatusFilter] = useState("All");
 
-  // Load employer's jobs
+  // Application search & filters
+  const [appSearch, setAppSearch] = useState("");
+  const [appStatusFilter, setAppStatusFilter] = useState("All");
+
+  const firstName = (user?.name || "Employer").split(" ")[0];
+
   const loadJobs = async () => {
+    setJobsLoading(true);
     try {
       const response = await fetch(`${JOB_API}/mine`, {
         headers: {
@@ -59,29 +98,24 @@ function RecuriterDashboard({ onBack }) {
       setJobs(data.jobs || []);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setJobsLoading(false);
     }
   };
 
-  // Load applications received by employer
   const loadApplications = async () => {
     setApplicationsLoading(true);
-
     try {
-      const response = await fetch(
-        `${APPLICATION_API}/received`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
+      const response = await fetch(`${APPLICATION_API}/received`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.message || "Unable to load applications."
-        );
+        throw new Error(data.message || "Unable to load applications.");
       }
 
       setApplications(data.applications || []);
@@ -94,33 +128,103 @@ function RecuriterDashboard({ onBack }) {
 
   useEffect(() => {
     if (!token) {
-      setError("Please log in again. Authentication token not found.");
       return;
     }
 
-    loadJobs();
-    loadApplications();
-  }, []);
+    let active = true;
 
-  // Form input handling
+    Promise.all([
+      fetch(`${JOB_API}/mine`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }).then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || "Unable to load jobs.");
+        return data.jobs || [];
+      }),
+      fetch(`${APPLICATION_API}/received`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }).then(async (res) => {
+        const data = await res.json();
+        if (!res.ok)
+          throw new Error(data.message || "Unable to load applications.");
+        return data.applications || [];
+      }),
+    ])
+      .then(([loadedJobs, loadedApps]) => {
+        if (active) {
+          setJobs(loadedJobs);
+          setApplications(loadedApps);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err.message);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setJobsLoading(false);
+          setApplicationsLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
   const handleChange = (event) => {
-    setForm({
-      ...form,
-      [event.target.name]: event.target.value,
-    });
+    const { name, value } = event.target;
+    setForm((prev) => ({
+      ...prev,
+      [name]: value,
+    }));
   };
 
-  // Post a new job
-  const handlePostJob = async (event) => {
-    event.preventDefault();
+  const startCreateJob = () => {
+    setEditingJobId(null);
+    setForm(emptyJobForm);
+    setError("");
+    setNotice("");
+    setActivePage("Post a Job");
+  };
 
+  const startEditJob = (job) => {
+    setEditingJobId(job._id);
+    setForm({
+      title: job.title || "",
+      company: job.company || "",
+      description: job.description || "",
+      category: job.category || "IT & Technology",
+      location: job.location || "",
+      jobType: job.jobType || "Part-time",
+      salary: job.salary === "Not specified" ? "" : job.salary || "",
+      status: job.status || "Open",
+    });
+    setError("");
+    setNotice("");
+    setActivePage("Post a Job");
+  };
+
+  const cancelEdit = () => {
+    setEditingJobId(null);
+    setForm(emptyJobForm);
+    setActivePage("My Job Listings");
+  };
+
+  const handleSaveJob = async (event) => {
+    event.preventDefault();
     setLoading(true);
     setError("");
-    setMessage("");
+    setNotice("");
+
+    const isEditing = Boolean(editingJobId);
+    const url = isEditing ? `${JOB_API}/${editingJobId}` : JOB_API;
+    const method = isEditing ? "PUT" : "POST";
 
     try {
-      const response = await fetch(JOB_API, {
-        method: "POST",
+      const response = await fetch(url, {
+        method,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
@@ -131,23 +235,21 @@ function RecuriterDashboard({ onBack }) {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message || "Unable to post job.");
+        throw new Error(
+          data.message ||
+            (isEditing ? "Unable to update job." : "Unable to post job.")
+        );
       }
 
-      setMessage("Your job has been posted successfully!");
+      setNotice(
+        isEditing
+          ? "Job listing updated successfully!"
+          : "Your job has been published successfully!"
+      );
 
-      setForm({
-        title: "",
-        company: "",
-        description: "",
-        category: "IT & Technology",
-        location: "",
-        jobType: "Part-time",
-        salary: "",
-      });
-
-      setShowForm(false);
-
+      setEditingJobId(null);
+      setForm(emptyJobForm);
+      setActivePage("My Job Listings");
       await loadJobs();
     } catch (err) {
       setError(err.message);
@@ -156,17 +258,48 @@ function RecuriterDashboard({ onBack }) {
     }
   };
 
-  // Accept or reject an application
+  const handleDeleteJob = async (job) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${job.title}"? This will also remove any applications for this listing.`
+    );
+    if (!confirmed) return;
+
+    setDeletingId(job._id);
+    setError("");
+    setNotice("");
+
+    try {
+      const response = await fetch(`${JOB_API}/${job._id}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to delete job.");
+      }
+
+      setNotice("Job listing deleted successfully.");
+      await Promise.all([loadJobs(), loadApplications()]);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDeletingId("");
+    }
+  };
+
   const updateApplicationStatus = async (applicationId, status) => {
     const confirmed = window.confirm(
       `Are you sure you want to ${status.toLowerCase()} this application?`
     );
-
     if (!confirmed) return;
 
     setUpdatingId(applicationId);
     setError("");
-    setMessage("");
+    setNotice("");
 
     try {
       const response = await fetch(
@@ -189,10 +322,7 @@ function RecuriterDashboard({ onBack }) {
         );
       }
 
-      setMessage(
-        `Application ${status.toLowerCase()} successfully!`
-      );
-
+      setNotice(`Application ${status.toLowerCase()} successfully!`);
       await loadApplications();
     } catch (err) {
       setError(err.message);
@@ -201,437 +331,786 @@ function RecuriterDashboard({ onBack }) {
     }
   };
 
-  const pendingApplications = applications.filter(
-    (application) => application.status === "Pending"
+  const openJobsCount = useMemo(
+    () => jobs.filter((job) => job.status === "Open").length,
+    [jobs]
   );
 
-  const acceptedApplications = applications.filter(
-    (application) => application.status === "Accepted"
+  const pendingApplications = useMemo(
+    () => applications.filter((app) => app.status === "Pending"),
+    [applications]
   );
 
-  const rejectedApplications = applications.filter(
-    (application) => application.status === "Rejected"
+  const acceptedApplications = useMemo(
+    () => applications.filter((app) => app.status === "Accepted"),
+    [applications]
   );
 
-  return (
-    <div className="Recuriter-dashboard">
+  const rejectedApplications = useMemo(
+    () => applications.filter((app) => app.status === "Rejected"),
+    [applications]
+  );
 
-      {/* HEADER */}
-      <header className="dashboard-header">
-        <div className="dashboard-brand">
-          <span className="dashboard-brand-icon">P</span>
-          PART TIME <strong>HUB</strong>
+  const filteredJobs = useMemo(() => {
+    const q = jobSearch.trim().toLowerCase();
+    return jobs.filter((job) => {
+      const matchesSearch =
+        !q ||
+        [job.title, job.company, job.location, job.category, job.description]
+          .join(" ")
+          .toLowerCase()
+          .includes(q);
+      const matchesCategory =
+        jobCategoryFilter === "All Categories" ||
+        job.category === jobCategoryFilter;
+      const matchesType =
+        jobTypeFilter === "All Types" || job.jobType === jobTypeFilter;
+      const matchesStatus =
+        jobStatusFilter === "All" || job.status === jobStatusFilter;
+      return matchesSearch && matchesCategory && matchesType && matchesStatus;
+    });
+  }, [jobs, jobSearch, jobCategoryFilter, jobTypeFilter, jobStatusFilter]);
+
+  const filteredApplications = useMemo(() => {
+    const q = appSearch.trim().toLowerCase();
+    return applications.filter((app) => {
+      const matchesStatus =
+        appStatusFilter === "All" || app.status === appStatusFilter;
+      const matchesSearch =
+        !q ||
+        [
+          app.applicantName,
+          app.student?.name,
+          app.job?.title,
+          app.job?.company,
+          app.skills,
+          app.email,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q);
+      return matchesStatus && matchesSearch;
+    });
+  }, [applications, appSearch, appStatusFilter]);
+
+  const changePage = (page) => {
+    setError("");
+    setNotice("");
+    if (page === "Post a Job" && activePage !== "Post a Job") {
+      setEditingJobId(null);
+      setForm(emptyJobForm);
+    }
+    setActivePage(page);
+  };
+
+  function renderJobCard(job) {
+    const isOpen = job.status === "Open";
+
+    return (
+      <article className="pth-job-card" key={job._id}>
+        <div className="pth-job-card-top">
+          <div className="pth-company-logo">{getInitials(job.company)}</div>
+
+          <span
+            className={`pth-job-status-badge ${isOpen ? "open" : "closed"}`}
+          >
+            {job.status}
+          </span>
         </div>
 
-        <button
-          className="dashboard-back"
-          onClick={onBack}
-        >
-          ← Back to Homepage
-        </button>
-      </header>
+        <div className="pth-job-card-content">
+          <span className="pth-job-category">{job.category}</span>
 
-      <div className="dashboard-content">
+          <h3>{job.title}</h3>
+          <p className="pth-company-name">{job.company}</p>
 
-        {/* WELCOME SECTION */}
-        <div className="dashboard-welcome">
-          <div>
-            <span className="dashboard-label">
-              Recuriter WORKSPACE
-            </span>
-
-            <h1>Recuriter Dashboard</h1>
-
-            <p>
-              Manage your job opportunities and connect with talent.
-            </p>
+          <div className="pth-job-meta">
+            <span>⌖ {job.location}</span>
+            <span>◷ {job.jobType || "Part-time"}</span>
           </div>
 
-          <button
-            className="dashboard-post-button"
-            onClick={() => {
-              setShowForm(!showForm);
-              setError("");
-              setMessage("");
-            }}
-          >
-            {showForm ? "Close Form" : "+ Post a Job"}
-          </button>
-        </div>
+          <div className="pth-job-card-bottom">
+            <div className="pth-salary">
+              <strong>{job.salary || "Not specified"}</strong>
+              <small>Compensation</small>
+            </div>
 
-        {/* STATISTICS */}
-        <div className="dashboard-stats">
+            <div className="pth-job-actions-row">
+              <button
+                type="button"
+                className="pth-edit-button"
+                onClick={() => startEditJob(job)}
+              >
+                Edit
+              </button>
 
-          <div className="dashboard-stat-card">
-            <span>📋</span>
-            <div>
-              <strong>{jobs.length}</strong>
-              <p>Total Jobs Posted</p>
+              <button
+                type="button"
+                className="pth-danger-button"
+                disabled={deletingId === job._id}
+                onClick={() => handleDeleteJob(job)}
+              >
+                {deletingId === job._id ? "Deleting..." : "Delete"}
+              </button>
             </div>
           </div>
+        </div>
+      </article>
+    );
+  }
 
-          <div className="dashboard-stat-card">
-            <span>🟢</span>
+  function renderOverview() {
+    return (
+      <>
+        <section className="pth-welcome-banner pth-employer-banner">
+          <div className="pth-welcome-text">
+            <span className="pth-eyebrow">EMPLOYER WORKSPACE</span>
+            <h1>
+              Welcome back, {firstName}! <span>✦</span>
+            </h1>
+            <p>
+              Publish part-time opportunities, update listings anytime, and
+              review qualified student applications in one place.
+            </p>
+
+            <button
+              type="button"
+              className="pth-banner-button"
+              onClick={startCreateJob}
+            >
+              + Post a New Job <span>→</span>
+            </button>
+          </div>
+
+          <div className="pth-banner-art" aria-hidden="true">
+            <div className="pth-art-circle pth-art-circle-one"></div>
+            <div className="pth-art-circle pth-art-circle-two"></div>
+            <div className="pth-art-card">
+              <span className="pth-art-icon">✦</span>
+              <strong>Hire smart talent</strong>
+              <small>Manage jobs &amp; applicants</small>
+            </div>
+          </div>
+        </section>
+
+        <section className="pth-stats-grid">
+          <div
+            className="pth-stat-card"
+            style={{ cursor: "pointer" }}
+            onClick={() => changePage("My Job Listings")}
+          >
+            <div className="pth-stat-icon blue">▤</div>
             <div>
-              <strong>
-                {jobs.filter(
-                  (job) => job.status === "Open"
-                ).length}
-              </strong>
-              <p>Active Jobs</p>
+              <p>Total Jobs Posted</p>
+              <h2>{jobs.length}</h2>
+              <small>All listings created</small>
             </div>
           </div>
 
           <div
-            className="dashboard-stat-card"
-            onClick={() => setShowApplications(true)}
+            className="pth-stat-card"
             style={{ cursor: "pointer" }}
+            onClick={() => {
+              setJobStatusFilter("Open");
+              changePage("My Job Listings");
+            }}
           >
-            <span>🤝</span>
+            <div className="pth-stat-icon green">✓</div>
             <div>
-              <strong>{applications.length}</strong>
+              <p>Active Open Jobs</p>
+              <h2>{openJobsCount}</h2>
+              <small>Currently accepting applicants</small>
+            </div>
+          </div>
+
+          <div
+            className="pth-stat-card"
+            style={{ cursor: "pointer" }}
+            onClick={() => {
+              setAppStatusFilter("All");
+              changePage("Applications");
+            }}
+          >
+            <div className="pth-stat-icon purple">🤝</div>
+            <div>
               <p>Total Applications</p>
+              <h2>{applications.length}</h2>
+              <small>Candidates interested</small>
             </div>
           </div>
 
-        </div>
-
-        {/* APPLICATION SUMMARY */}
-        <div className="dashboard-stats">
-
-          <div className="dashboard-stat-card">
-            <span>🟡</span>
+          <div
+            className="pth-stat-card"
+            style={{ cursor: "pointer" }}
+            onClick={() => {
+              setAppStatusFilter("Pending");
+              changePage("Applications");
+            }}
+          >
+            <div className="pth-stat-icon orange">◷</div>
             <div>
-              <strong>{pendingApplications.length}</strong>
-              <p>Pending Applications</p>
+              <p>Pending Review</p>
+              <h2>{pendingApplications.length}</h2>
+              <small>Awaiting your decision</small>
             </div>
           </div>
+        </section>
 
-          <div className="dashboard-stat-card">
-            <span>✅</span>
+        <section className="pth-section">
+          <div className="pth-section-heading">
             <div>
-              <strong>{acceptedApplications.length}</strong>
-              <p>Accepted Applications</p>
-            </div>
-          </div>
-
-          <div className="dashboard-stat-card">
-            <span>❌</span>
-            <div>
-              <strong>{rejectedApplications.length}</strong>
-              <p>Rejected Applications</p>
-            </div>
-          </div>
-
-        </div>
-
-        {/* SUCCESS AND ERROR MESSAGES */}
-        {message && (
-          <div className="dashboard-success">
-            {message}
-          </div>
-        )}
-
-        {error && (
-          <div className="dashboard-error">
-            {error}
-          </div>
-        )}
-
-        {/* POST JOB FORM */}
-        {showForm && (
-          <section className="dashboard-form-card">
-
-            <h2>Post a New Job</h2>
-
-            <p>
-              Enter the details of the opportunity you want to offer.
-            </p>
-
-            <form onSubmit={handlePostJob}>
-
-              <div className="dashboard-form-grid">
-
-                <div>
-                  <label>Job Title *</label>
-
-                  <input
-                    name="title"
-                    value={form.title}
-                    onChange={handleChange}
-                    placeholder="Example: Web Developer Intern"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label>Company Name *</label>
-
-                  <input
-                    name="company"
-                    value={form.company}
-                    onChange={handleChange}
-                    placeholder="Enter company name"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label>Job Category *</label>
-
-                  <select
-                    name="category"
-                    value={form.category}
-                    onChange={handleChange}
-                    required
-                  >
-                    {jobCategories.map((category) => (
-                      <option key={category} value={category}>
-                        {category}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label>Location *</label>
-
-                  <input
-                    name="location"
-                    value={form.location}
-                    onChange={handleChange}
-                    placeholder="Example: Bengaluru / Remote"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label>Job Type</label>
-
-                  <select
-                    name="jobType"
-                    value={form.jobType}
-                    onChange={handleChange}
-                  >
-                    <option>Part-time</option>
-                    <option>Internship</option>
-                    <option>Remote</option>
-                    <option>Temporary</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label>Salary / Payment</label>
-
-                  <input
-                    name="salary"
-                    value={form.salary}
-                    onChange={handleChange}
-                    placeholder="Example: ₹10,000 per month"
-                  />
-                </div>
-
-              </div>
-
-              <div className="dashboard-description">
-
-                <label>Job Description *</label>
-
-                <textarea
-                  name="description"
-                  value={form.description}
-                  onChange={handleChange}
-                  placeholder="Describe the responsibilities, skills and requirements..."
-                  rows="5"
-                  required
-                />
-
-              </div>
-
-              <button
-                className="dashboard-submit"
-                type="submit"
-                disabled={loading}
-              >
-                {loading ? "Publishing..." : "Publish Job →"}
-              </button>
-
-            </form>
-          </section>
-        )}
-
-        {/* APPLICATION MANAGEMENT */}
-        <section className="dashboard-jobs-section">
-
-          <div className="dashboard-jobs-heading">
-
-            <div>
-              <h2>Student Applications</h2>
-
-              <p>
-                View and manage applications received for your jobs.
-              </p>
+              <span className="pth-eyebrow">YOUR ACTIVE POSTINGS</span>
+              <h2>Recent job listings</h2>
+              <p>Edit, close, or remove your posted opportunities anytime.</p>
             </div>
 
             <button
-              onClick={loadApplications}
-              disabled={applicationsLoading}
+              type="button"
+              className="pth-text-button"
+              onClick={() => changePage("My Job Listings")}
             >
-              {applicationsLoading ? "Loading..." : "↻ Refresh"}
+              Manage all jobs →
             </button>
-
           </div>
 
-          {applicationsLoading ? (
-            <div className="dashboard-empty">
-              Loading applications...
+          {jobsLoading ? (
+            <div className="pth-state-card">
+              <div className="pth-loader"></div>
+              <p>Loading your job listings...</p>
             </div>
-          ) : applications.length === 0 ? (
-
-            <div className="dashboard-empty">
-
-              <span>📭</span>
-
-              <h3>No applications received yet</h3>
-
+          ) : jobs.length === 0 ? (
+            <div className="pth-state-card">
+              <div className="pth-state-icon">▤</div>
+              <h3>No jobs posted yet</h3>
               <p>
-                When students apply for your jobs,
-                their applications will appear here.
+                Create your first job listing to start connecting with talented
+                candidates.
               </p>
+              <button
+                type="button"
+                className="pth-primary-button"
+                onClick={startCreateJob}
+              >
+                + Post Your First Job
+              </button>
+            </div>
+          ) : (
+            <div className="pth-job-grid">
+              {jobs.slice(0, 3).map(renderJobCard)}
+            </div>
+          )}
+        </section>
 
+        <section className="pth-bottom-promo">
+          <div>
+            <span className="pth-eyebrow">CANDIDATE PIPELINE</span>
+            <h2>Review incoming student applications</h2>
+            <p>
+              {pendingApplications.length > 0
+                ? `You have ${pendingApplications.length} pending application${pendingApplications.length === 1 ? "" : "s"} waiting for review.`
+                : "Keep track of accepted, pending, and rejected candidates."}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="pth-primary-button"
+            onClick={() => changePage("Applications")}
+          >
+            View applications →
+          </button>
+        </section>
+      </>
+    );
+  }
+
+  function renderJobForm() {
+    const isEditing = Boolean(editingJobId);
+
+    return (
+      <section className="pth-section">
+        <div className="pth-section-heading">
+          <div>
+            <span className="pth-eyebrow">
+              {isEditing ? "UPDATE LISTING" : "CREATE OPPORTUNITY"}
+            </span>
+            <h2>{isEditing ? "Update Job Listing" : "Post a New Job"}</h2>
+            <p>
+              {isEditing
+                ? "Modify the job details or toggle its status between Open and Closed."
+                : "Enter the details of the part-time opportunity you want to offer."}
+            </p>
+          </div>
+
+          {isEditing && (
+            <button
+              type="button"
+              className="pth-secondary-button"
+              onClick={cancelEdit}
+            >
+              Cancel Edit
+            </button>
+          )}
+        </div>
+
+        <form className="pth-card-panel" onSubmit={handleSaveJob}>
+          <div className="pth-form-grid">
+            <div className="pth-field">
+              <label htmlFor="jobTitle">Job Title *</label>
+              <input
+                id="jobTitle"
+                name="title"
+                value={form.title}
+                onChange={handleChange}
+                placeholder="Example: Web Developer Intern"
+                required
+              />
             </div>
 
-          ) : (
+            <div className="pth-field">
+              <label htmlFor="jobCompany">Company Name *</label>
+              <input
+                id="jobCompany"
+                name="company"
+                value={form.company}
+                onChange={handleChange}
+                placeholder="Enter company name"
+                required
+              />
+            </div>
 
-            <div className="dashboard-job-list">
+            <div className="pth-field">
+              <label htmlFor="jobCategory">Job Category *</label>
+              <select
+                id="jobCategory"
+                name="category"
+                value={form.category}
+                onChange={handleChange}
+                required
+              >
+                {jobCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-              {applications.map((application) => (
+            <div className="pth-field">
+              <label htmlFor="jobLocation">Location *</label>
+              <input
+                id="jobLocation"
+                name="location"
+                value={form.location}
+                onChange={handleChange}
+                placeholder="Example: Bengaluru / Remote"
+                required
+              />
+            </div>
 
-                <article
-                  className="dashboard-job-card"
-                  key={application._id}
-                  style={{
-                    display: "block",
-                    marginBottom: "20px",
-                  }}
+            <div className="pth-field">
+              <label htmlFor="jobType">Job Type</label>
+              <select
+                id="jobType"
+                name="jobType"
+                value={form.jobType}
+                onChange={handleChange}
+              >
+                {jobTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pth-field">
+              <label htmlFor="jobSalary">Salary / Payment</label>
+              <input
+                id="jobSalary"
+                name="salary"
+                value={form.salary}
+                onChange={handleChange}
+                placeholder="Example: ₹10,000 / month"
+              />
+            </div>
+
+            {isEditing && (
+              <div className="pth-field">
+                <label htmlFor="jobStatus">Listing Status</label>
+                <select
+                  id="jobStatus"
+                  name="status"
+                  value={form.status}
+                  onChange={handleChange}
                 >
+                  <option value="Open">Open</option>
+                  <option value="Closed">Closed</option>
+                </select>
+              </div>
+            )}
 
-                  <div>
+            <div className="pth-field pth-field-full">
+              <label htmlFor="jobDescription">Job Description *</label>
+              <textarea
+                id="jobDescription"
+                name="description"
+                value={form.description}
+                onChange={handleChange}
+                placeholder="Describe responsibilities, working hours, skills, and requirements..."
+                rows="5"
+                required
+              />
+            </div>
+          </div>
 
-                    <span className="dashboard-job-category">
-                      {application.job?.category || "Job Application"}
+          <div className="pth-modal-actions">
+            {isEditing && (
+              <button
+                type="button"
+                className="pth-secondary-button"
+                onClick={cancelEdit}
+              >
+                Cancel
+              </button>
+            )}
+
+            <button
+              type="submit"
+              className="pth-primary-button"
+              disabled={loading}
+            >
+              {loading
+                ? isEditing
+                  ? "Saving Changes..."
+                  : "Publishing..."
+                : isEditing
+                  ? "Save Job Changes →"
+                  : "Publish Job →"}
+            </button>
+          </div>
+        </form>
+      </section>
+    );
+  }
+
+  function renderJobListings() {
+    return (
+      <section className="pth-section">
+        <div className="pth-section-heading">
+          <div>
+            <span className="pth-eyebrow">MANAGE POSTINGS</span>
+            <h2>My job listings</h2>
+            <p>Search, edit, or delete opportunities posted by your account.</p>
+          </div>
+
+          <div className="pth-job-actions-row">
+            <span className="pth-result-count">
+              {filteredJobs.length} of {jobs.length} jobs
+            </span>
+            <button
+              type="button"
+              className="pth-primary-button"
+              onClick={startCreateJob}
+            >
+              + Post Job
+            </button>
+          </div>
+        </div>
+
+        <div className="pth-search-panel">
+          <div className="pth-search-box">
+            <span>⌕</span>
+            <input
+              type="text"
+              placeholder="Search your jobs by title, company, or location..."
+              value={jobSearch}
+              onChange={(e) => setJobSearch(e.target.value)}
+            />
+            {jobSearch && (
+              <button type="button" onClick={() => setJobSearch("")}>
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div className="pth-filter-row">
+            <div className="pth-filter-control">
+              <label>Category</label>
+              <select
+                value={jobCategoryFilter}
+                onChange={(e) => setJobCategoryFilter(e.target.value)}
+              >
+                <option value="All Categories">All Categories</option>
+                {jobCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pth-filter-control">
+              <label>Job Type</label>
+              <select
+                value={jobTypeFilter}
+                onChange={(e) => setJobTypeFilter(e.target.value)}
+              >
+                <option value="All Types">All Types</option>
+                {jobTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pth-filter-control">
+              <label>Status</label>
+              <select
+                value={jobStatusFilter}
+                onChange={(e) => setJobStatusFilter(e.target.value)}
+              >
+                <option value="All">All Statuses</option>
+                <option value="Open">Open</option>
+                <option value="Closed">Closed</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              className="pth-clear-filters-btn"
+              onClick={() => {
+                setJobSearch("");
+                setJobCategoryFilter("All Categories");
+                setJobTypeFilter("All Types");
+                setJobStatusFilter("All");
+              }}
+            >
+              Reset Filters
+            </button>
+          </div>
+        </div>
+
+        {jobsLoading ? (
+          <div className="pth-state-card">
+            <div className="pth-loader"></div>
+            <p>Loading your job listings...</p>
+          </div>
+        ) : filteredJobs.length === 0 ? (
+          <div className="pth-state-card">
+            <div className="pth-state-icon">▤</div>
+            <h3>
+              {jobs.length === 0
+                ? "No jobs posted yet"
+                : "No matching job listings"}
+            </h3>
+            <p>
+              {jobs.length === 0
+                ? "Publish your first part-time job to start receiving student applications."
+                : "Try clearing or adjusting your search filters."}
+            </p>
+            {jobs.length === 0 ? (
+              <button
+                type="button"
+                className="pth-primary-button"
+                onClick={startCreateJob}
+              >
+                + Post Your First Job
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="pth-secondary-button"
+                onClick={() => {
+                  setJobSearch("");
+                  setJobCategoryFilter("All Categories");
+                  setJobTypeFilter("All Types");
+                  setJobStatusFilter("All");
+                }}
+              >
+                Clear Filters
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="pth-job-grid">{filteredJobs.map(renderJobCard)}</div>
+        )}
+      </section>
+    );
+  }
+
+  function renderApplications() {
+    return (
+      <section className="pth-section">
+        <div className="pth-section-heading">
+          <div>
+            <span className="pth-eyebrow">CANDIDATE APPLICATIONS</span>
+            <h2>Student applications</h2>
+            <p>View, filter, and respond to applications for your posted jobs.</p>
+          </div>
+
+          <button
+            type="button"
+            className="pth-secondary-button"
+            onClick={loadApplications}
+            disabled={applicationsLoading}
+          >
+            {applicationsLoading ? "Loading..." : "↻ Refresh"}
+          </button>
+        </div>
+
+        <div className="pth-application-summary">
+          <div>
+            <span>Total Received</span>
+            <strong>{applications.length}</strong>
+          </div>
+          <div>
+            <span>Pending</span>
+            <strong>{pendingApplications.length}</strong>
+          </div>
+          <div>
+            <span>Accepted</span>
+            <strong>{acceptedApplications.length}</strong>
+          </div>
+          <div>
+            <span>Rejected</span>
+            <strong>{rejectedApplications.length}</strong>
+          </div>
+        </div>
+
+        <div className="pth-search-panel">
+          <div className="pth-search-box">
+            <span>⌕</span>
+            <input
+              type="text"
+              placeholder="Search applicants by name, job title, skills, or email..."
+              value={appSearch}
+              onChange={(e) => setAppSearch(e.target.value)}
+            />
+            {appSearch && (
+              <button type="button" onClick={() => setAppSearch("")}>
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div className="pth-category-list" style={{ marginBottom: 0 }}>
+            {["All", "Pending", "Accepted", "Rejected"].map((status) => (
+              <button
+                key={status}
+                type="button"
+                className={appStatusFilter === status ? "active" : ""}
+                onClick={() => setAppStatusFilter(status)}
+              >
+                {status}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {applicationsLoading ? (
+          <div className="pth-state-card">
+            <div className="pth-loader"></div>
+            <p>Loading applications...</p>
+          </div>
+        ) : filteredApplications.length === 0 ? (
+          <div className="pth-state-card">
+            <div className="pth-state-icon">🤝</div>
+            <h3>
+              {applications.length === 0
+                ? "No applications received yet"
+                : "No applications match your filter"}
+            </h3>
+            <p>
+              {applications.length === 0
+                ? "When students apply for your jobs, their applications will appear here."
+                : "Try selecting another status tab or clearing the search box."}
+            </p>
+          </div>
+        ) : (
+          <div className="pth-application-list">
+            {filteredApplications.map((application) => {
+              const status = (application.status || "Pending").toLowerCase();
+
+              return (
+                <article
+                  className="pth-employer-app-card"
+                  key={application._id}
+                >
+                  <div className="pth-employer-app-header">
+                    <div>
+                      <span className="pth-job-category">
+                        {application.job?.category || "Job Application"}
+                      </span>
+                      <h3>
+                        {application.applicantName ||
+                          application.student?.name ||
+                          "Student"}
+                      </h3>
+                      <p>
+                        Applied for{" "}
+                        <strong>
+                          {application.job?.title || "Job listing"}
+                        </strong>{" "}
+                        · {application.job?.company || "Company"}
+                      </p>
+                    </div>
+
+                    <span className={`pth-status-badge ${status}`}>
+                      <span className="pth-status-dot"></span>
+                      {application.status}
                     </span>
-
-                    <h3>
-                      {application.applicantName ||
-                        application.student?.name ||
-                        "Student"}
-                    </h3>
-
-                    <p>
-                      Applied for:{" "}
-                      <strong>
-                        {application.job?.title || "Job unavailable"}
-                      </strong>
-                    </p>
-
-                    <p>
-                      Company:{" "}
-                      {application.job?.company || "N/A"}
-                    </p>
-
-                    <p>
-                      Email:{" "}
-                      {application.email ||
-                        application.student?.email ||
-                        "N/A"}
-                    </p>
-
-                    <p>
-                      Phone:{" "}
-                      {application.phone ||
-                        application.student?.phone ||
-                        "N/A"}
-                    </p>
-
-                    {application.college && (
-                      <p>College: {application.college}</p>
-                    )}
-
-                    {application.education && (
-                      <p>Education: {application.education}</p>
-                    )}
-
-                    <p>
-                      Skills: {application.skills || "N/A"}
-                    </p>
-
-                    {application.experience && (
-                      <p>
-                        Experience: {application.experience}
-                      </p>
-                    )}
-
-                    {application.introduction && (
-                      <p>
-                        Introduction: {application.introduction}
-                      </p>
-                    )}
-
-                    {application.resume && (
-                      <p>
-                        Resume:{" "}
-                        <a
-                          href={application.resume}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          View Resume
-                        </a>
-                      </p>
-                    )}
-
-                    <p>
-                      Applied on:{" "}
-                      {application.createdAt
-                        ? new Date(
-                            application.createdAt
-                          ).toLocaleDateString()
-                        : "N/A"}
-                    </p>
-
                   </div>
 
-                  <div
-                    className="dashboard-job-status"
-                    style={{ marginTop: "15px" }}
-                  >
-
-                    <span>
-                      Status: {application.status}
-                    </span>
-
+                  <div className="pth-employer-app-grid">
+                    <p>
+                      <strong>Email:</strong>{" "}
+                      {application.email || application.student?.email || "N/A"}
+                    </p>
+                    <p>
+                      <strong>Phone:</strong>{" "}
+                      {application.phone || application.student?.phone || "N/A"}
+                    </p>
+                    {application.college && (
+                      <p>
+                        <strong>College:</strong> {application.college}
+                      </p>
+                    )}
+                    {application.education && (
+                      <p>
+                        <strong>Education:</strong> {application.education}
+                      </p>
+                    )}
+                    <p className="pth-employer-app-full">
+                      <strong>Skills:</strong> {application.skills || "N/A"}
+                    </p>
+                    {application.experience && (
+                      <p className="pth-employer-app-full">
+                        <strong>Experience:</strong> {application.experience}
+                      </p>
+                    )}
+                    {application.introduction && (
+                      <p className="pth-employer-app-full">
+                        <strong>Introduction:</strong> {application.introduction}
+                      </p>
+                    )}
+                    <p>
+                      <strong>Applied on:</strong>{" "}
+                      {application.createdAt
+                        ? new Date(application.createdAt).toLocaleDateString()
+                        : "N/A"}
+                    </p>
                   </div>
 
                   {application.status === "Pending" && (
-
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: "12px",
-                        marginTop: "15px",
-                        flexWrap: "wrap",
-                      }}
-                    >
-
+                    <div className="pth-job-actions-row">
                       <button
-                        className="dashboard-submit"
+                        type="button"
+                        className="pth-primary-button"
                         disabled={updatingId === application._id}
                         onClick={() =>
-                          updateApplicationStatus(
-                            application._id,
-                            "Accepted"
-                          )
+                          updateApplicationStatus(application._id, "Accepted")
                         }
                       >
                         {updatingId === application._id
@@ -640,118 +1119,148 @@ function RecuriterDashboard({ onBack }) {
                       </button>
 
                       <button
+                        type="button"
+                        className="pth-danger-button"
                         disabled={updatingId === application._id}
                         onClick={() =>
-                          updateApplicationStatus(
-                            application._id,
-                            "Rejected"
-                          )
+                          updateApplicationStatus(application._id, "Rejected")
                         }
                       >
                         ✕ Reject Application
                       </button>
-
                     </div>
-
                   )}
-
                 </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  }
 
-              ))}
+  return (
+    <div className="pth-dashboard">
+      <aside className="pth-sidebar">
+        <div className="pth-brand">
+          <div className="pth-brand-symbol">P</div>
+          <div className="pth-brand-name">
+            <strong>PART TIME HUB</strong>
+            <span>EMPLOYER PORTAL</span>
+          </div>
+        </div>
 
-            </div>
+        <div className="pth-sidebar-label">WORKSPACE</div>
 
-          )}
-
-        </section>
-
-        {/* RECURITER JOB LISTINGS */}
-        <section className="dashboard-jobs-section">
-
-          <div className="dashboard-jobs-heading">
-
-            <div>
-              <h2>Your Job Listings</h2>
-
-              <p>
-                All the opportunities posted by your account.
-              </p>
-            </div>
-
-            <button onClick={loadJobs}>
-              ↻ Refresh
+        <nav className="pth-navigation">
+          {navigation.map((item) => (
+            <button
+              type="button"
+              key={item.label}
+              className={`pth-nav-item ${
+                activePage === item.label ? "active" : ""
+              }`}
+              onClick={() => changePage(item.label)}
+            >
+              <span className="pth-nav-icon">{item.icon}</span>
+              <span>
+                {item.label === "Post a Job" && editingJobId
+                  ? "Edit Job"
+                  : item.label}
+              </span>
+              {activePage === item.label && (
+                <span className="pth-nav-indicator"></span>
+              )}
             </button>
+          ))}
+        </nav>
 
+        <div className="pth-sidebar-bottom">
+          <div className="pth-help-card">
+            <div className="pth-help-icon">✦</div>
+            <strong>Hire with ease</strong>
+            <p>Keep job listings updated to attract the right candidates.</p>
+            <button type="button" onClick={startCreateJob}>
+              + Post a new job →
+            </button>
           </div>
 
-          {jobs.length === 0 ? (
-
-            <div className="dashboard-empty">
-
-              <span>📭</span>
-
-              <h3>No jobs posted yet</h3>
-
-              <p>
-                Create your first job listing to start connecting with candidates.
-              </p>
-
-              <button onClick={() => setShowForm(true)}>
-                + Post Your First Job
-              </button>
-
-            </div>
-
-          ) : (
-
-            <div className="dashboard-job-list">
-
-              {jobs.map((job) => (
-
-                <article
-                  className="dashboard-job-card"
-                  key={job._id}
-                >
-
-                  <div>
-
-                    <span className="dashboard-job-category">
-                      {job.category}
-                    </span>
-
-                    <h3>{job.title}</h3>
-
-                    <p>
-                      {job.company} · {job.location}
-                    </p>
-
-                    <span className="dashboard-job-salary">
-                      {job.salary || "Salary not specified"}
-                    </span>
-
-                  </div>
-
-                  <div className="dashboard-job-status">
-
-                    <span>{job.status}</span>
-
-                    <small>{job.jobType}</small>
-
-                  </div>
-
-                </article>
-
-              ))}
-
-            </div>
-
+          {onBack && (
+            <button
+              type="button"
+              className="pth-side-link"
+              onClick={onBack}
+            >
+              ← Back to Homepage
+            </button>
           )}
 
-        </section>
+          {onLogout && (
+            <button
+              type="button"
+              className="pth-logout-button"
+              onClick={onLogout}
+            >
+              <span>↪</span> Logout
+            </button>
+          )}
+        </div>
+      </aside>
 
-      </div>
+      <main className="pth-main">
+        <header className="pth-topbar">
+          <div className="pth-topbar-title">
+            <span>Employer Workspace /</span>
+            <strong>
+              {activePage === "Post a Job" && editingJobId
+                ? "Edit Job"
+                : activePage}
+            </strong>
+          </div>
+
+          <div className="pth-topbar-user">
+            <div className="pth-user-text">
+              <strong>{user?.name || "Employer"}</strong>
+              <span>Employer</span>
+            </div>
+            <div className="pth-user-avatar">
+              {getInitials(user?.name || "Employer")}
+            </div>
+          </div>
+        </header>
+
+        <div className="pth-content">
+          {notice && (
+            <div className="pth-notice" role="status">
+              <span>{notice}</span>
+              <button type="button" onClick={() => setNotice("")}>
+                ✕
+              </button>
+            </div>
+          )}
+
+          {error && (
+            <div className="pth-notice error" role="alert">
+              <span>{error}</span>
+              <button type="button" onClick={() => setError("")}>
+                ✕
+              </button>
+            </div>
+          )}
+
+          {activePage === "Overview" && renderOverview()}
+          {activePage === "Post a Job" && renderJobForm()}
+          {activePage === "My Job Listings" && renderJobListings()}
+          {activePage === "Applications" && renderApplications()}
+
+          <footer className="pth-footer">
+            <span>© {new Date().getFullYear()} PART TIME HUB</span>
+            <span>Connecting employers with talented students.</span>
+          </footer>
+        </div>
+      </main>
     </div>
   );
 }
 
-export default RecuriterDashboard;
+export default EmployerDashboard;

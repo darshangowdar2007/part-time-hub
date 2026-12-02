@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { API_BASE } from "./config";
 import "./StudentDashboard.css";
 
-const API_BASE = "http://localhost:5000/api";
 const JOBS_API = `${API_BASE}/jobs`;
 const APPLICATIONS_API = `${API_BASE}/applications`;
 const PROFILE_API = `${API_BASE}/auth/profile`;
@@ -17,6 +17,8 @@ const categories = [
   "Retail & Shopping",
   "Delivery & Logistics",
 ];
+
+const jobTypes = ["All Types", "Part-time", "Internship", "Remote", "Temporary"];
 
 const navigation = [
   { label: "Dashboard", icon: "▦" },
@@ -50,8 +52,8 @@ function getCompany(job) {
   return (
     job?.company ||
     job?.companyName ||
-    job?.Recuriter?.companyName ||
-    job?.Recuriter?.name ||
+    job?.employer?.companyName ||
+    job?.employer?.name ||
     "Company"
   );
 }
@@ -111,9 +113,14 @@ function StudentDashboard({ user, onBack, onLogout }) {
 
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All Jobs");
+  const [jobTypeFilter, setJobTypeFilter] = useState("All Types");
+  const [locationFilter, setLocationFilter] = useState("");
+  const [sortBy, setSortBy] = useState("newest");
 
   const [selectedJob, setSelectedJob] = useState(null);
   const [showApplicationForm, setShowApplicationForm] = useState(false);
+  const [editingApplication, setEditingApplication] = useState(null);
+  const [withdrawingId, setWithdrawingId] = useState("");
 
   const [profile, setProfile] = useState({
     name: user?.name || "",
@@ -225,9 +232,57 @@ function StudentDashboard({ user, onBack, onLogout }) {
   }
 
   useEffect(() => {
-    fetchJobs();
-    fetchMyApplications();
-    fetchProfile();
+    let active = true;
+
+    const loadInitialData = async () => {
+      try {
+        const data = await apiRequest(JOBS_API);
+        const jobList = Array.isArray(data)
+          ? data
+          : data.jobs || data.data || [];
+        if (active) setJobs(jobList);
+      } catch (err) {
+        if (active) setError(err.message || "Unable to load jobs.");
+      } finally {
+        if (active) setLoading(false);
+      }
+
+      if (!token) return;
+
+      try {
+        const appData = await apiRequest(`${APPLICATIONS_API}/mine`);
+        if (active) setMyApplications(appData.applications || appData.data || []);
+      } catch (err) {
+        if (active)
+          setNotice(err.message || "Unable to load your applications.");
+      }
+
+      try {
+        const profData = await apiRequest(PROFILE_API);
+        const profileData = profData.user || profData;
+        if (active) {
+          setProfile((previous) => ({
+            ...previous,
+            ...profileData,
+            name: profileData.name || previous.name,
+            email: profileData.email || previous.email,
+            phone: profileData.phone || "",
+            college: profileData.college || "",
+            education: profileData.education || "",
+            skills: profileData.skills || "",
+            introduction: profileData.introduction || "",
+          }));
+        }
+      } catch (err) {
+        if (active) setNotice(err.message || "Unable to load profile.");
+      }
+    };
+
+    loadInitialData();
+
+    return () => {
+      active = false;
+    };
     // Load initial dashboard data once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -261,27 +316,54 @@ function StudentDashboard({ user, onBack, onLogout }) {
   // -------------------- FILTER JOBS --------------------
 
   const filteredJobs = useMemo(() => {
-    return jobs.filter((job) => {
-      const searchText = search.toLowerCase();
+    const searchText = search.trim().toLowerCase();
+    const locText = locationFilter.trim().toLowerCase();
 
-      const matchesSearch = [
-        getJobTitle(job),
-        getCompany(job),
-        getLocation(job),
-        job?.description || "",
-        job?.category || "",
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(searchText);
+    const matching = jobs.filter((job) => {
+      const matchesSearch =
+        !searchText ||
+        [
+          getJobTitle(job),
+          getCompany(job),
+          getLocation(job),
+          job?.description || "",
+          job?.category || "",
+          getJobType(job),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(searchText);
 
       const matchesCategory =
         category === "All Jobs" ||
         (job?.category || "").toLowerCase() === category.toLowerCase();
 
-      return matchesSearch && matchesCategory;
+      const matchesJobType =
+        jobTypeFilter === "All Types" ||
+        getJobType(job).toLowerCase() === jobTypeFilter.toLowerCase();
+
+      const matchesLocation =
+        !locText || getLocation(job).toLowerCase().includes(locText);
+
+      return (
+        matchesSearch && matchesCategory && matchesJobType && matchesLocation
+      );
     });
-  }, [jobs, search, category]);
+
+    if (sortBy === "title") {
+      return [...matching].sort((a, b) =>
+        getJobTitle(a).localeCompare(getJobTitle(b))
+      );
+    }
+
+    if (sortBy === "company") {
+      return [...matching].sort((a, b) =>
+        getCompany(a).localeCompare(getCompany(b))
+      );
+    }
+
+    return matching;
+  }, [jobs, search, category, jobTypeFilter, locationFilter, sortBy]);
 
   const displayedSavedJobs = useMemo(() => {
     return savedJobs.filter((job) =>
@@ -318,25 +400,90 @@ function StudentDashboard({ user, onBack, onLogout }) {
     }
 
     const jobId = getJobId(job);
+    const existing = getApplicationForJob(jobId);
 
-    if (getApplicationForJob(jobId)) {
-      setNotice("You have already applied for this job.");
+    if (existing) {
+      if (existing.status === "Pending") {
+        openEditApplicationForm(existing);
+      } else {
+        setNotice("You have already applied for this job.");
+      }
       return;
     }
 
+    setEditingApplication(null);
     setSelectedJob(job);
 
-    setApplicationForm((previous) => ({
-      ...previous,
+    setApplicationForm({
+      ...emptyApplicationForm,
       applicantName: profile.name || user?.name || "",
       email: profile.email || user?.email || "",
       phone: profile.phone || "",
       college: profile.college || "",
       education: profile.education || "",
       skills: profile.skills || "",
-    }));
+      introduction: profile.introduction || "",
+    });
 
     setShowApplicationForm(true);
+  }
+
+  function openEditApplicationForm(application) {
+    if (!token) {
+      setNotice("Please log in again to update your application.");
+      return;
+    }
+
+    const job =
+      typeof application.job === "object"
+        ? application.job
+        : jobs.find((item) => getJobId(item) === application.job) || {
+            _id: application.job,
+            title: application.jobTitle || "Job Application",
+          };
+
+    setEditingApplication(application);
+    setSelectedJob(job);
+
+    setApplicationForm({
+      applicantType: application.applicantType || "Student",
+      applicantName: application.applicantName || profile.name || "",
+      email: application.email || profile.email || "",
+      phone: application.phone || profile.phone || "",
+      college: application.college || "",
+      education: application.education || "",
+      skills: application.skills || "",
+      experience: application.experience || "",
+      introduction: application.introduction || "",
+    });
+
+    setShowApplicationForm(true);
+  }
+
+  async function handleWithdrawApplication(application) {
+    const confirmed = window.confirm(
+      `Are you sure you want to withdraw your application for "${getJobTitle(
+        typeof application.job === "object" ? application.job : {}
+      )}"?`
+    );
+
+    if (!confirmed) return;
+
+    setWithdrawingId(application._id);
+    setNotice("");
+
+    try {
+      await apiRequest(`${APPLICATIONS_API}/${application._id}`, {
+        method: "DELETE",
+      });
+
+      setNotice("Application withdrawn successfully.");
+      await fetchMyApplications();
+    } catch (err) {
+      setNotice(err.message || "Unable to withdraw application.");
+    } finally {
+      setWithdrawingId("");
+    }
   }
 
   async function handleApply(event) {
@@ -350,7 +497,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
     }
 
     if (!applicationForm.applicantName.trim() || !applicationForm.phone.trim()) {
-      setNotice("Please enter your name and phone number.");
+      setNotice("Please enter your name and mobile number.");
       return;
     }
 
@@ -358,17 +505,26 @@ function StudentDashboard({ user, onBack, onLogout }) {
     setNotice("");
 
     try {
-      await apiRequest(APPLICATIONS_API, {
-        method: "POST",
-        body: JSON.stringify({
-          jobId: getJobId(selectedJob),
-          ...applicationForm,
-        }),
-      });
+      if (editingApplication) {
+        await apiRequest(`${APPLICATIONS_API}/${editingApplication._id}`, {
+          method: "PUT",
+          body: JSON.stringify(applicationForm),
+        });
+        setNotice("Your application was updated successfully!");
+      } else {
+        await apiRequest(APPLICATIONS_API, {
+          method: "POST",
+          body: JSON.stringify({
+            jobId: getJobId(selectedJob),
+            ...applicationForm,
+          }),
+        });
+        setNotice("Your application was submitted successfully!");
+      }
 
       setShowApplicationForm(false);
       setSelectedJob(null);
-      setNotice("Your application was submitted successfully!");
+      setEditingApplication(null);
       await fetchMyApplications();
     } catch (err) {
       setNotice(err.message || "Unable to submit your application.");
@@ -449,6 +605,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
   function closeModals() {
     setSelectedJob(null);
     setShowApplicationForm(false);
+    setEditingApplication(null);
   }
 
   // -------------------- REUSABLE JOB CARD --------------------
@@ -642,7 +799,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
         <section className="pth-bottom-promo">
           <div>
             <span className="pth-eyebrow">MAKE YOUR PROFILE STAND OUT</span>
-            <h2>Let recuriters know what makes you special.</h2>
+            <h2>Let recruiters know what makes you special.</h2>
             <p>Add your skills, education and introduction to your profile.</p>
           </div>
 
@@ -675,7 +832,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
             <span>⌕</span>
             <input
               type="text"
-              placeholder="Search job title, company or location..."
+              placeholder="Search job title, company, skills, or keywords..."
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
@@ -684,6 +841,58 @@ function StudentDashboard({ user, onBack, onLogout }) {
                 ✕
               </button>
             )}
+          </div>
+
+          <div className="pth-filter-row">
+            <div className="pth-filter-control">
+              <label>Job Type</label>
+              <select
+                value={jobTypeFilter}
+                onChange={(event) => setJobTypeFilter(event.target.value)}
+              >
+                {jobTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pth-filter-control">
+              <label>Location</label>
+              <input
+                type="text"
+                placeholder="City or Remote..."
+                value={locationFilter}
+                onChange={(event) => setLocationFilter(event.target.value)}
+              />
+            </div>
+
+            <div className="pth-filter-control">
+              <label>Sort By</label>
+              <select
+                value={sortBy}
+                onChange={(event) => setSortBy(event.target.value)}
+              >
+                <option value="newest">Newest First</option>
+                <option value="title">Job Title (A–Z)</option>
+                <option value="company">Company (A–Z)</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              className="pth-clear-filters-btn"
+              onClick={() => {
+                setSearch("");
+                setCategory("All Jobs");
+                setJobTypeFilter("All Types");
+                setLocationFilter("");
+                setSortBy("newest");
+              }}
+            >
+              Reset Filters
+            </button>
           </div>
         </div>
 
@@ -717,12 +926,15 @@ function StudentDashboard({ user, onBack, onLogout }) {
           <div className="pth-state-card">
             <div className="pth-state-icon">⌕</div>
             <h3>No matching jobs found</h3>
-            <p>Try another search term or select a different category.</p>
+            <p>Try another search term, location, or select a different category.</p>
             <button
               className="pth-primary-button"
               onClick={() => {
                 setSearch("");
                 setCategory("All Jobs");
+                setJobTypeFilter("All Types");
+                setLocationFilter("");
+                setSortBy("newest");
               }}
             >
               Clear filters
@@ -830,12 +1042,18 @@ function StudentDashboard({ user, onBack, onLogout }) {
                     <h3>
                       {getJobTitle(job || { title: application.jobTitle })}
                     </h3>
-                    <p>{getCompany(job || {})}</p>
+                    <p>
+                      {getCompany(job || {})}
+                      {job?.location ? ` · ${job.location}` : ""}
+                    </p>
                     <span>
                       Applied on{" "}
                       {application.createdAt
                         ? new Date(application.createdAt).toLocaleDateString()
                         : "Date unavailable"}
+                      {application.skills
+                        ? ` · Skills: ${application.skills}`
+                        : ""}
                     </span>
                   </div>
 
@@ -844,6 +1062,29 @@ function StudentDashboard({ user, onBack, onLogout }) {
                       <span className="pth-status-dot"></span>
                       {status.charAt(0).toUpperCase() + status.slice(1)}
                     </span>
+
+                    {status === "pending" && (
+                      <>
+                        <button
+                          type="button"
+                          className="pth-edit-button"
+                          onClick={() => openEditApplicationForm(application)}
+                        >
+                          Update Application
+                        </button>
+
+                        <button
+                          type="button"
+                          className="pth-danger-button"
+                          disabled={withdrawingId === application._id}
+                          onClick={() => handleWithdrawApplication(application)}
+                        >
+                          {withdrawingId === application._id
+                            ? "Withdrawing..."
+                            : "Withdraw"}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </article>
               );
@@ -898,7 +1139,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
           <div>
             <span className="pth-eyebrow">YOUR PROFESSIONAL IDENTITY</span>
             <h2>My profile</h2>
-            <p>Keep your information updated so recuriters can learn about you.</p>
+            <p>Keep your information updated so recruiters can learn about you.</p>
           </div>
         </div>
 
@@ -1186,7 +1427,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
               <h3>About this opportunity</h3>
               <p>
                 {selectedJob.description ||
-                  "No job description has been provided by the recuriter yet."}
+                  "No job description has been provided by the employer yet."}
               </p>
             </div>
 
@@ -1208,19 +1449,37 @@ function StudentDashboard({ user, onBack, onLogout }) {
                   : "♡ Save job"}
               </button>
 
-              {getApplicationForJob(getJobId(selectedJob)) ? (
-                <button className="pth-applied-button" disabled>
-                  Already applied ✓
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pth-primary-button"
-                  onClick={() => openApplicationForm(selectedJob)}
-                >
-                  Apply now →
-                </button>
-              )}
+              {(() => {
+                const existingApp = getApplicationForJob(getJobId(selectedJob));
+                if (!existingApp) {
+                  return (
+                    <button
+                      type="button"
+                      className="pth-primary-button"
+                      onClick={() => openApplicationForm(selectedJob)}
+                    >
+                      Apply now →
+                    </button>
+                  );
+                }
+
+                return (
+                  <>
+                    <button className="pth-applied-button" disabled>
+                      Already applied ✓
+                    </button>
+                    {existingApp.status === "Pending" && (
+                      <button
+                        type="button"
+                        className="pth-edit-button"
+                        onClick={() => openEditApplicationForm(existingApp)}
+                      >
+                        Update application
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -1243,8 +1502,12 @@ function StudentDashboard({ user, onBack, onLogout }) {
             </button>
 
             <div className="pth-form-heading">
-              <span className="pth-eyebrow">TAKE THE NEXT STEP</span>
-              <h2>Apply for this job</h2>
+              <span className="pth-eyebrow">
+                {editingApplication ? "UPDATE YOUR APPLICATION" : "TAKE THE NEXT STEP"}
+              </span>
+              <h2>
+                {editingApplication ? "Update job application" : "Apply for this job"}
+              </h2>
               <p>
                 {getJobTitle(selectedJob)} at {getCompany(selectedJob)}
               </p>
@@ -1252,6 +1515,19 @@ function StudentDashboard({ user, onBack, onLogout }) {
 
             <form onSubmit={handleApply}>
               <div className="pth-form-grid">
+                <div className="pth-field">
+                  <label htmlFor="applicantType">Applicant type</label>
+                  <select
+                    id="applicantType"
+                    name="applicantType"
+                    value={applicationForm.applicantType}
+                    onChange={handleApplicationChange}
+                  >
+                    <option value="Student">Student</option>
+                    <option value="General Applicant">General Applicant</option>
+                  </select>
+                </div>
+
                 <div className="pth-field">
                   <label htmlFor="applicantName">Full name *</label>
                   <input
@@ -1275,35 +1551,35 @@ function StudentDashboard({ user, onBack, onLogout }) {
                   />
                 </div>
 
-               <div className="form-group">
-  <label htmlFor="profilePhone">Mobile Number</label>
-
-  <input
-    id="profilePhone"
-    name="phone"
-    type="tel"
-    value={profile.phone || ""}
-    placeholder="Enter 10-digit mobile number"
-    maxLength={10}
-    minLength={10}
-    inputMode="numeric"
-    autoComplete="tel"
-    required
-    pattern="[6-9][0-9]{9}"
-    title="Enter a valid 10-digit Indian mobile number"
-    onChange={(e) => {
-      const value = e.target.value.replace(/\D/g, "").slice(0, 10);
-
-      handleProfileChange({
-        target: {
-          name: "phone",
-          value: value
-        }
-      });
-    }}
-  />
-  <small>Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9.</small>
-</div>
+                <div className="pth-field">
+                  <label htmlFor="applicantPhone">Mobile Number *</label>
+                  <input
+                    id="applicantPhone"
+                    name="phone"
+                    type="tel"
+                    value={applicationForm.phone || ""}
+                    placeholder="Enter 10-digit mobile number"
+                    maxLength={10}
+                    minLength={10}
+                    inputMode="numeric"
+                    autoComplete="tel"
+                    required
+                    pattern="[6-9][0-9]{9}"
+                    title="Enter a valid 10-digit Indian mobile number"
+                    onChange={(e) => {
+                      const value = e.target.value.replace(/\D/g, "").slice(0, 10);
+                      handleApplicationChange({
+                        target: {
+                          name: "phone",
+                          value,
+                        },
+                      });
+                    }}
+                  />
+                  <small>
+                    Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9.
+                  </small>
+                </div>
 
                 <div className="pth-field">
                   <label htmlFor="applicantCollege">College</label>
@@ -1315,7 +1591,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
                   />
                 </div>
 
-                <div className="pth-field pth-field-full">
+                <div className="pth-field">
                   <label htmlFor="applicantEducation">Education</label>
                   <input
                     id="applicantEducation"
@@ -1327,7 +1603,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
                 </div>
 
                 <div className="pth-field pth-field-full">
-                  <label htmlFor="applicantSkills">Skills</label>
+                  <label htmlFor="applicantSkills">Skills *</label>
                   <textarea
                     id="applicantSkills"
                     name="skills"
@@ -1335,6 +1611,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
                     value={applicationForm.skills}
                     onChange={handleApplicationChange}
                     placeholder="Mention your relevant skills"
+                    required
                   />
                 </div>
 
@@ -1352,7 +1629,7 @@ function StudentDashboard({ user, onBack, onLogout }) {
 
                 <div className="pth-field pth-field-full">
                   <label htmlFor="applicantIntroduction">
-                    Short introduction
+                    Short introduction *
                   </label>
                   <textarea
                     id="applicantIntroduction"
@@ -1360,7 +1637,8 @@ function StudentDashboard({ user, onBack, onLogout }) {
                     rows="3"
                     value={applicationForm.introduction}
                     onChange={handleApplicationChange}
-                    placeholder="Tell the recuriter why you are suitable for this role"
+                    placeholder="Tell the recruiter why you are suitable for this role"
+                    required
                   />
                 </div>
               </div>
@@ -1379,7 +1657,13 @@ function StudentDashboard({ user, onBack, onLogout }) {
                   className="pth-primary-button"
                   disabled={submitting}
                 >
-                  {submitting ? "Submitting..." : "Submit application →"}
+                  {submitting
+                    ? editingApplication
+                      ? "Updating..."
+                      : "Submitting..."
+                    : editingApplication
+                      ? "Save Application Changes →"
+                      : "Submit application →"}
                 </button>
               </div>
             </form>

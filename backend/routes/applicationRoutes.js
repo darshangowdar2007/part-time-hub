@@ -3,7 +3,7 @@ const express = require("express");
 const router = express.Router();
 
 const Application = require("../models/Application");
-const Job = require("../models/Job");
+const Job = require("../models/job");
 const protect = require("../middleware/authMiddleware");
 
 // ==========================================
@@ -125,6 +125,121 @@ router.get("/mine", protect, async (req, res) => {
 
   } catch (error) {
     console.error("My applications error:", error);
+
+    return res.status(500).json({
+      message: error.message
+    });
+  }
+});
+
+
+// ==========================================
+// STUDENT: Update a pending application
+// ==========================================
+router.put("/:id", protect, async (req, res) => {
+  try {
+    if (req.user.role !== "student") {
+      return res.status(403).json({
+        message: "Only students can update their applications."
+      });
+    }
+
+    const application = await Application.findOne({
+      _id: req.params.id,
+      student: req.user.userId
+    });
+
+    if (!application) {
+      return res.status(404).json({
+        message: "Application not found."
+      });
+    }
+
+    if (application.status !== "Pending") {
+      return res.status(400).json({
+        message: "Only pending applications can be updated."
+      });
+    }
+
+    const {
+      applicantType,
+      applicantName,
+      email,
+      phone,
+      college,
+      education,
+      skills,
+      experience,
+      introduction
+    } = req.body;
+
+    if (!applicantName || !email || !phone || !skills || !introduction) {
+      return res.status(400).json({
+        message: "Please fill all required application details."
+      });
+    }
+
+    application.applicantType = applicantType || application.applicantType;
+    application.applicantName = applicantName.trim();
+    application.email = email.trim();
+    application.phone = phone.trim();
+    application.college = typeof college === "string" ? college.trim() : "";
+    application.education = typeof education === "string" ? education.trim() : "";
+    application.skills = skills.trim();
+    application.experience = typeof experience === "string" ? experience.trim() : "";
+    application.introduction = introduction.trim();
+
+    await application.save();
+
+    return res.status(200).json({
+      message: "Application updated successfully!",
+      application
+    });
+  } catch (error) {
+    console.error("Application update error:", error);
+
+    return res.status(500).json({
+      message: error.message
+    });
+  }
+});
+
+
+// ==========================================
+// STUDENT: Withdraw a pending application
+// ==========================================
+router.delete("/:id", protect, async (req, res) => {
+  try {
+    if (req.user.role !== "student") {
+      return res.status(403).json({
+        message: "Only students can withdraw their applications."
+      });
+    }
+
+    const application = await Application.findOne({
+      _id: req.params.id,
+      student: req.user.userId
+    });
+
+    if (!application) {
+      return res.status(404).json({
+        message: "Application not found."
+      });
+    }
+
+    if (application.status !== "Pending") {
+      return res.status(400).json({
+        message: "Only pending applications can be withdrawn."
+      });
+    }
+
+    await Application.findByIdAndDelete(req.params.id);
+
+    return res.status(200).json({
+      message: "Application withdrawn successfully!"
+    });
+  } catch (error) {
+    console.error("Application withdraw error:", error);
 
     return res.status(500).json({
       message: error.message

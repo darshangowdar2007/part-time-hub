@@ -12,14 +12,27 @@ const applicationRoutes = require("./routes/applicationRoutes");
 const app = express();
 
 // Middleware
-app.use(cors());
+const allowedOrigins = process.env.CLIENT_URL
+  ? process.env.CLIENT_URL.split(",").map((origin) => origin.trim()).filter(Boolean)
+  : null;
+
+app.use(
+  cors({
+    origin: allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : true,
+    credentials: true,
+  })
+);
 app.use(express.json());
 
-// Test backend
+// Health & test endpoints
 app.get("/", (req, res) => {
   res.json({
     message: "PART TIME HUB Backend is Running!"
   });
+});
+
+app.get("/api/health", (req, res) => {
+  res.json({ status: "ok" });
 });
 
 // API routes
